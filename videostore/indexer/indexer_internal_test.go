@@ -1,13 +1,96 @@
 package indexer
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	// SQLite driver.
 	_ "github.com/mattn/go-sqlite3"
+	vsutils "github.com/viam-modules/video-store/videostore/utils"
+	"go.viam.com/rdk/logging"
 	"go.viam.com/test"
 )
+
+// newCleanupTestIndexer returns an indexer whose index holds fileCount files of fileSize bytes
+// each, oldest first, and whose free disk space reads as freeBytes.
+func newCleanupTestIndexer(t *testing.T, minFreeGB, fileCount int, fileSize, freeBytes int64) *Indexer {
+	t.Helper()
+	ctx := context.Background()
+	ix := NewIndexer(t.TempDir(), 1, minFreeGB, 30, logging.NewTestLogger(t))
+	ix.freeBytes = func(string) (int64, error) { return freeBytes, nil }
+	test.That(t, ix.setupDB(ctx), test.ShouldBeNil)
+	t.Cleanup(func() { test.That(t, ix.Close(), test.ShouldBeNil) })
+
+	baseTime := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	insert := fmt.Sprintf(
+		"INSERT INTO %s (file_name, start_time_unix, duration_ms, size_bytes, width, height, codec) VALUES (?, ?, ?, ?, ?, ?, ?);",
+		filesTableName,
+	)
+	for i := range fileCount {
+		start := baseTime.Add(time.Duration(i) * 30 * time.Second)
+		name := fmt.Sprintf("%d.mp4", start.Unix())
+		test.That(t, os.WriteFile(filepath.Join(ix.storagePath, name), make([]byte, fileSize), 0o600), test.ShouldBeNil)
+		_, err := ix.db.ExecContext(ctx, insert, name, start.Unix(), 30000, fileSize, 640, 480, "h264")
+		test.That(t, err, test.ShouldBeNil)
+	}
+	return ix
+}
+
+func remainingFileCount(t *testing.T, ix *Indexer) int {
+	t.Helper()
+	files, err := ix.getFilesAscTime(context.Background())
+	test.That(t, err, test.ShouldBeNil)
+	return len(files)
+}
+
+func TestCleanupDBMinFreeSpace(t *testing.T) {
+	const fileSize = 1024
+	ctx := context.Background()
+
+	t.Run("deletes only the oldest file per cycle when the disk is low", func(t *testing.T) {
+		ix := newCleanupTestIndexer(t, 5, 4, fileSize, 1*vsutils.Gigabyte)
+		oldest, err := ix.getFilesAscTime(ctx)
+		test.That(t, err, test.ShouldBeNil)
+
+		test.That(t, ix.cleanupDB(ctx), test.ShouldBeNil)
+		files, err := ix.getFilesAscTime(ctx)
+		test.That(t, err, test.ShouldBeNil)
+		test.That(t, len(files), test.ShouldEqual, 3)
+		test.That(t, files[0].FileName, test.ShouldEqual, oldest[1].FileName)
+
+		test.That(t, ix.cleanupDB(ctx), test.ShouldBeNil)
+		test.That(t, remainingFileCount(t, ix), test.ShouldEqual, 2)
+	})
+
+	t.Run("deletes nothing when the disk has enough free space", func(t *testing.T) {
+		ix := newCleanupTestIndexer(t, 5, 4, fileSize, 5*vsutils.Gigabyte)
+		test.That(t, ix.cleanupDB(ctx), test.ShouldBeNil)
+		test.That(t, remainingFileCount(t, ix), test.ShouldEqual, 4)
+	})
+
+	t.Run("deletes nothing when min free space is turned off", func(t *testing.T) {
+		ix := newCleanupTestIndexer(t, 0, 4, fileSize, 0)
+		test.That(t, ix.cleanupDB(ctx), test.ShouldBeNil)
+		test.That(t, remainingFileCount(t, ix), test.ShouldEqual, 4)
+	})
+
+	t.Run("deletes nothing when free space can't be read", func(t *testing.T) {
+		ix := newCleanupTestIndexer(t, 5, 4, fileSize, 0)
+		ix.freeBytes = func(string) (int64, error) { return 0, errors.New("statfs failed") }
+		test.That(t, ix.cleanupDB(ctx), test.ShouldBeNil)
+		test.That(t, remainingFileCount(t, ix), test.ShouldEqual, 4)
+	})
+
+	t.Run("an empty store with a low disk is not an error", func(t *testing.T) {
+		ix := newCleanupTestIndexer(t, 5, 0, fileSize, 0)
+		test.That(t, ix.cleanupDB(ctx), test.ShouldBeNil)
+	})
+}
 
 func TestGetVideoRangesFromFiles(t *testing.T) {
 	baseTime := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)

@@ -16,6 +16,7 @@ import (
 	"github.com/mattn/go-sqlite3"
 	vsutils "github.com/viam-modules/video-store/videostore/utils"
 	"go.viam.com/rdk/logging"
+	"go.viam.com/rdk/utils/diskusage"
 	"go.viam.com/utils"
 )
 
@@ -28,6 +29,7 @@ const (
 	slopDuration                  = 5 * time.Second
 	unreadableFileGracePeriodMult = 5
 	minUnreadableFileGracePeriod  = 30 * time.Minute
+	lowDiskLogInterval            = time.Minute
 )
 
 // diskFileEntry holds information about a file on disk being considered for indexing,
@@ -42,6 +44,9 @@ type Indexer struct {
 	logger                 logging.Logger
 	storagePath            string
 	storageMaxGB           int
+	minFreeBytes           int64
+	freeBytes              func(path string) (int64, error)
+	lastLowDiskLog         time.Time
 	segmentDurationSeconds int
 	dbPath                 string
 
@@ -64,16 +69,27 @@ type fileMetadata struct {
 }
 
 // NewIndexer creates a new indexer instance.
-func NewIndexer(storagePath string, storageMaxGB, segmentDurationSeconds int, logger logging.Logger) *Indexer {
+// minFreeGB is how much free space to keep on the disk that holds storagePath; 0 turns that off.
+func NewIndexer(storagePath string, storageMaxGB, minFreeGB, segmentDurationSeconds int, logger logging.Logger) *Indexer {
 	idx := &Indexer{
 		logger:                 logger,
 		storagePath:            storagePath,
 		storageMaxGB:           storageMaxGB,
+		minFreeBytes:           int64(minFreeGB) * vsutils.Gigabyte,
+		freeBytes:              diskFreeBytes,
 		segmentDurationSeconds: segmentDurationSeconds,
 		dbPath:                 filepath.Join(storagePath, dbFileName),
 		workers:                utils.NewBackgroundStoppableWorkers(),
 	}
 	return idx
+}
+
+func diskFreeBytes(path string) (int64, error) {
+	usage, err := diskusage.Statfs(path)
+	if err != nil {
+		return 0, err
+	}
+	return int64(usage.AvailableBytes), nil
 }
 
 // Start initializes the database and starts the indexer's background processing loop.
@@ -435,15 +451,20 @@ func (ix *Indexer) cleanupDB(ctx context.Context) error {
 		return fmt.Errorf("failed to get directory size: %w", err)
 	}
 
-	if currentSizeBytes < maxStorageSizeBytes {
+	diskLow := ix.diskBelowMinFree()
+	if currentSizeBytes < maxStorageSizeBytes && !diskLow {
 		return nil
 	}
 
+	// When only the disk is low, bytesToDelete is not positive and the loop below marks just the
+	// oldest file. Stores that share a disk each see the same shortfall, so each frees a little
+	// per cycle rather than the whole shortfall at once.
 	bytesToDelete := currentSizeBytes - maxStorageSizeBytes
-	ix.logger.Debugw("storage over limit, marking files for deletion",
+	ix.logger.Debugw("marking files for deletion",
 		"current_bytes", currentSizeBytes,
 		"max_bytes", maxStorageSizeBytes,
 		"bytes_to_delete", bytesToDelete,
+		"disk_low", diskLow,
 	)
 
 	files, err := ix.getFilesAscTime(ctx)
@@ -484,6 +505,31 @@ func (ix *Indexer) cleanupDB(ctx context.Context) error {
 	)
 
 	return nil
+}
+
+// diskBelowMinFree reports whether the disk holding the storage path has less free space than
+// the configured minimum.
+func (ix *Indexer) diskBelowMinFree() bool {
+	if ix.minFreeBytes <= 0 {
+		return false
+	}
+	free, err := ix.freeBytes(ix.storagePath)
+	if err != nil {
+		ix.logger.Warnw("failed to read free disk space, skipping the min_free_gb check", "error", err)
+		return false
+	}
+	if free >= ix.minFreeBytes {
+		return false
+	}
+	if time.Since(ix.lastLowDiskLog) >= lowDiskLogInterval {
+		ix.lastLowDiskLog = time.Now()
+		ix.logger.Warnw("disk free space is below min_free_gb, deleting the oldest video. "+
+			"If this store is under its size_gb, the disk is shared and its stores add up to more than it holds",
+			"free_bytes", free,
+			"min_free_bytes", ix.minFreeBytes,
+		)
+	}
+	return true
 }
 
 // markFilesAsDeleted sets the deleted_at timestamp for the given file names. Assumes the dbMu is read-locked.

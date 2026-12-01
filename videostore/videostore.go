@@ -29,6 +29,7 @@ var Model = resource.ModelNamespace("viam").WithFamily("video").WithModel("stora
 const (
 	// Constant values for the video storage camera component.
 	fallbackDeletionLimitMultiplier = 1.1
+	fallbackMinFreeMultiplier       = 0.5
 	fallbackDeleterIntervalMinutes  = 10 // minutes
 	segmentSeconds                  = 30 // seconds
 	videoFormat                     = "mp4"
@@ -240,7 +241,7 @@ func NewFramePollingVideoStore(ctx context.Context, config Config, logger loggin
 		vs.renameWorker.Add(renamer.processSegments)
 	}
 
-	vs.indexer = indexer.NewIndexer(config.Storage.StoragePath, config.Storage.SizeGB, segmentSeconds, logger)
+	vs.indexer = indexer.NewIndexer(config.Storage.StoragePath, config.Storage.SizeGB, config.Storage.MinFreeGB, segmentSeconds, logger)
 	if err := vs.indexer.Start(ctx); err != nil {
 		return nil, fmt.Errorf("failed to start indexer: %w", err)
 	}
@@ -286,7 +287,7 @@ func NewReadOnlyVideoStore(ctx context.Context, config Config, logger logging.Lo
 		return nil, err
 	}
 
-	indexer := indexer.NewIndexer(config.Storage.StoragePath, config.Storage.SizeGB, segmentSeconds, logger)
+	indexer := indexer.NewIndexer(config.Storage.StoragePath, config.Storage.SizeGB, config.Storage.MinFreeGB, segmentSeconds, logger)
 	if err := indexer.Start(ctx); err != nil {
 		return nil, fmt.Errorf("failed to start indexer: %w", err)
 	}
@@ -348,7 +349,7 @@ func NewRTPVideoStore(ctx context.Context, config Config, logger logging.Logger)
 		return nil, err
 	}
 
-	indexer := indexer.NewIndexer(config.Storage.StoragePath, config.Storage.SizeGB, segmentSeconds, logger)
+	indexer := indexer.NewIndexer(config.Storage.StoragePath, config.Storage.SizeGB, config.Storage.MinFreeGB, segmentSeconds, logger)
 	if err := indexer.Start(ctx); err != nil {
 		return nil, fmt.Errorf("failed to start indexer: %w", err)
 	}
@@ -674,37 +675,54 @@ func (vs *videostore) cleanupStorage(ctx context.Context) error {
 		return err
 	}
 
-	// Apply multiplier to the configured max storage size to avoid clashing with the indexer
-	// so it only runs when the indexer is in a bad state.
+	// Both limits are looser than the indexer's (more storage used, less free disk space) to avoid
+	// clashing with it, so this only runs when the indexer is in a bad state.
 	fallbackStorageLimit := int64(float64(vs.config.Storage.SizeGB)*fallbackDeletionLimitMultiplier) * vsutils.Gigabyte
 	currStorageSize, err := vsutils.GetDirectorySize(vs.config.Storage.StoragePath)
 	if err != nil {
 		return err
 	}
-	if currStorageSize < fallbackStorageLimit {
-		vs.logger.Debugf("[fallback deleter] storage size (%d bytes) is below "+
-			"fallback limit (%d bytes), no cleanup needed", currStorageSize, fallbackStorageLimit)
+	freeBytes := int64(-1)
+	fallbackMinFree := int64(float64(vs.config.Storage.MinFreeGB)*fallbackMinFreeMultiplier) * vsutils.Gigabyte
+	if fallbackMinFree > 0 {
+		fsUsage, err := diskusage.Statfs(vs.config.Storage.StoragePath)
+		if err != nil {
+			vs.logger.Warnf("[fallback deleter] failed to read free disk space, skipping the min_free_gb check: %v", err)
+		} else {
+			freeBytes = int64(fsUsage.AvailableBytes)
+		}
+	}
+	bytesToFree := fallbackBytesToFree(currStorageSize, fallbackStorageLimit, freeBytes, fallbackMinFree)
+	if bytesToFree <= 0 {
+		vs.logger.Debugf("[fallback deleter] storage size (%d bytes) is below fallback limit (%d bytes) "+
+			"and the disk is not low, no cleanup needed", currStorageSize, fallbackStorageLimit)
 		return nil
 	}
 
 	vs.logger.Warnf(
-		"[fallback deleter] storage usage is %.1fx the configured max storage size limit (%d bytes used > %d bytes limit), "+
-			"indexer is likely in an unhealthy state. Deleting oldest files manually to avoid system lockup",
+		"[fallback deleter] storage is over %.1fx its size limit or the disk is under %.1fx min_free_gb "+
+			"(%d bytes used, %d bytes limit, %d bytes free on disk, %d bytes minimum), "+
+			"indexer is likely in an unhealthy state. Deleting %d bytes of the oldest files manually to avoid system lockup",
 		fallbackDeletionLimitMultiplier,
+		fallbackMinFreeMultiplier,
 		currStorageSize,
 		fallbackStorageLimit,
+		freeBytes,
+		fallbackMinFree,
+		bytesToFree,
 	)
 
 	files, err := vsutils.GetSortedFiles(vs.config.Storage.StoragePath)
 	if err != nil {
 		return err
 	}
+	var freed int64
 	for _, file := range files {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 
-		if currStorageSize < fallbackStorageLimit {
+		if freed >= bytesToFree {
 			break
 		}
 
@@ -722,9 +740,20 @@ func (vs *videostore) cleanupStorage(ctx context.Context) error {
 			continue
 		}
 		vs.logger.Infof("[fallback deleter] deleted file during fallback deletion: %s", file.Name)
-		currStorageSize -= fileSize
+		freed += fileSize
 	}
 	return nil
+}
+
+// fallbackBytesToFree returns how many bytes the fallback deleter should free: the amount the
+// store is over its size limit, or the amount the disk is short of its minimum free space,
+// whichever is larger. A negative freeBytes means free space is unknown or not checked.
+func fallbackBytesToFree(storageSize, storageLimit, freeBytes, minFree int64) int64 {
+	bytesToFree := storageSize - storageLimit
+	if freeBytes >= 0 && minFree-freeBytes > bytesToFree {
+		bytesToFree = minFree - freeBytes
+	}
+	return max(bytesToFree, 0)
 }
 
 // asyncSave command will run the concat operation in the background.
