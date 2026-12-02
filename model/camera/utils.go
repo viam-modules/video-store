@@ -130,13 +130,50 @@ func diskUsageResponse(state *videostore.StorageState) map[string]interface{} {
 	}
 }
 
-// StatusResponse converts a StorageState struct to a Status response: whether the store is
-// recording, when its newest stored video ends, and its disk usage. A store with no stored video
-// leaves out last_video_end and seconds_since_last_video.
-func StatusResponse(state *videostore.StorageState, now time.Time) map[string]interface{} {
+// cameraStaleAfter is how long after its last frame or packet a source camera still counts as active.
+const cameraStaleAfter = 5 * time.Second
+
+// cameraStatus describes the source camera: whether frames are arriving, how long ago the last
+// one did, and the error from the most recent read if it failed. It returns nil for a store that
+// does not record from a camera.
+func cameraStatus(source *videostore.SourceState, now time.Time) map[string]interface{} {
+	if source == nil {
+		return nil
+	}
+	camera := map[string]interface{}{"active": false}
+	switch source.Type {
+	case videostore.SourceTypeFrame:
+		camera["source"] = "frame"
+	case videostore.SourceTypeRTP:
+		camera["source"] = "rtp"
+	case videostore.SourceTypeUnknown, videostore.SourceTypeReadOnly:
+		return nil
+	}
+	if source.CameraName != "" {
+		camera["name"] = source.CameraName
+	}
+	if !source.LastFrameTime.IsZero() {
+		sinceLastFrame := now.Sub(source.LastFrameTime)
+		camera["active"] = sinceLastFrame < cameraStaleAfter
+		camera["seconds_since_last_frame"] = sinceLastFrame.Seconds()
+	}
+	if source.LastError != "" {
+		camera["last_error"] = source.LastError
+	}
+	return camera
+}
+
+// StatusResponse builds a Status response: whether the store is recording, when its newest stored
+// video ends, its disk usage, and the state of its source camera. source may be nil. A store with
+// no stored video leaves out last_video_end and seconds_since_last_video, and one that does not
+// record from a camera leaves out camera.
+func StatusResponse(state *videostore.StorageState, source *videostore.SourceState, now time.Time) map[string]interface{} {
 	status := map[string]interface{}{
 		"recording":  false,
 		"disk_usage": diskUsageResponse(state),
+	}
+	if camera := cameraStatus(source, now); camera != nil {
+		status["camera"] = camera
 	}
 
 	var lastVideoEnd time.Time

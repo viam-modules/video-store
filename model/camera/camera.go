@@ -184,7 +184,12 @@ func (c *component) Status(ctx context.Context) (map[string]interface{}, error) 
 	if err != nil {
 		return nil, err
 	}
-	return StatusResponse(state, time.Now()), nil
+	var source *videostore.SourceState
+	if provider, ok := c.videostore.(videostore.SourceStateProvider); ok {
+		sourceState := provider.SourceState()
+		source = &sourceState
+	}
+	return StatusResponse(state, source, time.Now()), nil
 }
 
 func (c *component) Images(
