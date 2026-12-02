@@ -290,6 +290,26 @@ The response includes a list of `stored_video` time ranges and `disk_usage` stat
 > Swapping the `storage_path` config attribute will not delete any data, it will simply cause video store to start persisting video data to the new path and preserve
 the old `storage_path` directory with the old videos and the old database, and save new videos in the new path.
 
+### Status
+
+`Status` reports whether the video store is recording, and its disk usage:
+
+```json
+{
+  "recording": true,
+  "last_video_end": "2025-05-19_13-56-55Z",
+  "seconds_since_last_video": 21.4,
+  "disk_usage": {
+    "storage_path": "/path/to/your/storage/directory",
+    "storage_used_gb": 99.98,
+    "storage_limit_gb": 100,
+    "device_storage_remaining_gb": 697.21
+  }
+}
+```
+
+`recording` is true when the newest stored video ended within the last 90 seconds. Video is stored in 30 second segments, and a segment is listed once it is complete, so `seconds_since_last_video` is normally under a minute while recording. `last_video_end` and `seconds_since_last_video` are left out when there is no stored video.
+
 ## Local Development
 
 ### Building

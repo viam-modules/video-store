@@ -116,15 +116,50 @@ func checkDeps(deps resource.Dependencies, config *Config, logger logging.Logger
 	return nil
 }
 
-// GetStorageStateDoCommandResponse converts a StorageState struct to a
-// do command response.
-func GetStorageStateDoCommandResponse(state *videostore.StorageState) map[string]interface{} {
-	diskUsage := map[string]interface{}{
+// recordingStaleAfter is how long after the newest stored video ends a store still counts as
+// recording. The segment being written is not in the index until it closes, so the newest stored
+// video is normally up to one segment old.
+const recordingStaleAfter = 3 * defaultSegmentSeconds * time.Second
+
+func diskUsageResponse(state *videostore.StorageState) map[string]interface{} {
+	return map[string]interface{}{
 		"storage_used_gb":             float64(state.VideoRanges.StorageUsedBytes) / float64(vsutils.Gigabyte),
 		"storage_limit_gb":            float64(state.StorageLimitGB),
 		"device_storage_remaining_gb": state.DeviceStorageRemainingGB,
 		"storage_path":                state.StoragePath,
 	}
+}
+
+// StatusResponse converts a StorageState struct to a Status response: whether the store is
+// recording, when its newest stored video ends, and its disk usage. A store with no stored video
+// leaves out last_video_end and seconds_since_last_video.
+func StatusResponse(state *videostore.StorageState, now time.Time) map[string]interface{} {
+	status := map[string]interface{}{
+		"recording":  false,
+		"disk_usage": diskUsageResponse(state),
+	}
+
+	var lastVideoEnd time.Time
+	for _, timeRange := range state.VideoRanges.Ranges {
+		if timeRange.End.After(lastVideoEnd) {
+			lastVideoEnd = timeRange.End
+		}
+	}
+	if lastVideoEnd.IsZero() {
+		return status
+	}
+
+	sinceLastVideo := now.Sub(lastVideoEnd)
+	status["recording"] = sinceLastVideo < recordingStaleAfter
+	status["last_video_end"] = vsutils.FormatUTC(lastVideoEnd)
+	status["seconds_since_last_video"] = sinceLastVideo.Seconds()
+	return status
+}
+
+// GetStorageStateDoCommandResponse converts a StorageState struct to a
+// do command response.
+func GetStorageStateDoCommandResponse(state *videostore.StorageState) map[string]interface{} {
+	diskUsage := diskUsageResponse(state)
 
 	videoList := make([]map[string]interface{}, 0, len(state.VideoRanges.Ranges))
 	for _, timeRange := range state.VideoRanges.Ranges {

@@ -2,11 +2,66 @@ package camera
 
 import (
 	"testing"
+	"time"
 
 	"github.com/viam-modules/video-store/videostore"
+	"github.com/viam-modules/video-store/videostore/indexer"
 	vsutils "github.com/viam-modules/video-store/videostore/utils"
 	"go.viam.com/test"
 )
+
+func TestStatusResponse(t *testing.T) {
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	stateWithVideoEnding := func(ends ...time.Time) *videostore.StorageState {
+		state := &videostore.StorageState{
+			StorageLimitGB:           100,
+			DeviceStorageRemainingGB: 250.5,
+			StoragePath:              "/video",
+		}
+		state.VideoRanges.StorageUsedBytes = 2 * vsutils.Gigabyte
+		for _, end := range ends {
+			state.VideoRanges.Ranges = append(state.VideoRanges.Ranges, indexer.VideoRange{Start: end.Add(-time.Hour), End: end})
+		}
+		return state
+	}
+
+	t.Run("recording when the newest video ended recently", func(t *testing.T) {
+		status := StatusResponse(stateWithVideoEnding(now.Add(-24*time.Hour), now.Add(-20*time.Second)), now)
+		test.That(t, status["recording"], test.ShouldBeTrue)
+		test.That(t, status["last_video_end"], test.ShouldEqual, "2026-12-02_11-59-40Z")
+		test.That(t, status["seconds_since_last_video"], test.ShouldEqual, 20.0)
+	})
+
+	t.Run("not recording when the newest video is old", func(t *testing.T) {
+		status := StatusResponse(stateWithVideoEnding(now.Add(-10*time.Minute)), now)
+		test.That(t, status["recording"], test.ShouldBeFalse)
+		test.That(t, status["seconds_since_last_video"], test.ShouldEqual, 600.0)
+	})
+
+	t.Run("uses the newest range whatever the order", func(t *testing.T) {
+		status := StatusResponse(stateWithVideoEnding(now.Add(-20*time.Second), now.Add(-24*time.Hour)), now)
+		test.That(t, status["recording"], test.ShouldBeTrue)
+	})
+
+	t.Run("not recording with no stored video", func(t *testing.T) {
+		status := StatusResponse(stateWithVideoEnding(), now)
+		test.That(t, status["recording"], test.ShouldBeFalse)
+		_, hasLastVideoEnd := status["last_video_end"]
+		test.That(t, hasLastVideoEnd, test.ShouldBeFalse)
+		_, hasSeconds := status["seconds_since_last_video"]
+		test.That(t, hasSeconds, test.ShouldBeFalse)
+	})
+
+	t.Run("reports disk usage", func(t *testing.T) {
+		status := StatusResponse(stateWithVideoEnding(now), now)
+		test.That(t, status["disk_usage"], test.ShouldResemble, map[string]interface{}{
+			"storage_used_gb":             2.0,
+			"storage_limit_gb":            100.0,
+			"device_storage_remaining_gb": 250.5,
+			"storage_path":                "/video",
+		})
+	})
+}
 
 func TestToSaveCommand(t *testing.T) {
 	t.Run("valid command without tags", func(t *testing.T) {
