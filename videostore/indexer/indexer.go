@@ -89,7 +89,7 @@ func diskFreeBytes(path string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	return int64(usage.AvailableBytes), nil
+	return vsutils.BytesToInt64(usage.AvailableBytes), nil
 }
 
 // Start initializes the database and starts the indexer's background processing loop.

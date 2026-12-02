@@ -689,7 +689,7 @@ func (vs *videostore) cleanupStorage(ctx context.Context) error {
 		if err != nil {
 			vs.logger.Warnf("[fallback deleter] failed to read free disk space, skipping the min_free_gb check: %v", err)
 		} else {
-			freeBytes = int64(fsUsage.AvailableBytes)
+			freeBytes = vsutils.BytesToInt64(fsUsage.AvailableBytes)
 		}
 	}
 	bytesToFree := fallbackBytesToFree(currStorageSize, fallbackStorageLimit, freeBytes, fallbackMinFree)

@@ -16,10 +16,11 @@ import (
 	"go.viam.com/test"
 )
 
-// newCleanupTestIndexer returns an indexer whose index holds fileCount files of fileSize bytes
-// each, oldest first, and whose free disk space reads as freeBytes.
-func newCleanupTestIndexer(t *testing.T, minFreeGB, fileCount int, fileSize, freeBytes int64) *Indexer {
+// newCleanupTestIndexer returns an indexer whose index holds fileCount small files, oldest first,
+// and whose free disk space reads as freeBytes.
+func newCleanupTestIndexer(t *testing.T, minFreeGB, fileCount int, freeBytes int64) *Indexer {
 	t.Helper()
+	const fileSize = 1024
 	ctx := context.Background()
 	ix := NewIndexer(t.TempDir(), 1, minFreeGB, 30, logging.NewTestLogger(t))
 	ix.freeBytes = func(string) (int64, error) { return freeBytes, nil }
@@ -49,11 +50,10 @@ func remainingFileCount(t *testing.T, ix *Indexer) int {
 }
 
 func TestCleanupDBMinFreeSpace(t *testing.T) {
-	const fileSize = 1024
 	ctx := context.Background()
 
 	t.Run("deletes only the oldest file per cycle when the disk is low", func(t *testing.T) {
-		ix := newCleanupTestIndexer(t, 5, 4, fileSize, 1*vsutils.Gigabyte)
+		ix := newCleanupTestIndexer(t, 5, 4, 1*vsutils.Gigabyte)
 		oldest, err := ix.getFilesAscTime(ctx)
 		test.That(t, err, test.ShouldBeNil)
 
@@ -68,26 +68,26 @@ func TestCleanupDBMinFreeSpace(t *testing.T) {
 	})
 
 	t.Run("deletes nothing when the disk has enough free space", func(t *testing.T) {
-		ix := newCleanupTestIndexer(t, 5, 4, fileSize, 5*vsutils.Gigabyte)
+		ix := newCleanupTestIndexer(t, 5, 4, 5*vsutils.Gigabyte)
 		test.That(t, ix.cleanupDB(ctx), test.ShouldBeNil)
 		test.That(t, remainingFileCount(t, ix), test.ShouldEqual, 4)
 	})
 
 	t.Run("deletes nothing when min free space is turned off", func(t *testing.T) {
-		ix := newCleanupTestIndexer(t, 0, 4, fileSize, 0)
+		ix := newCleanupTestIndexer(t, 0, 4, 0)
 		test.That(t, ix.cleanupDB(ctx), test.ShouldBeNil)
 		test.That(t, remainingFileCount(t, ix), test.ShouldEqual, 4)
 	})
 
 	t.Run("deletes nothing when free space can't be read", func(t *testing.T) {
-		ix := newCleanupTestIndexer(t, 5, 4, fileSize, 0)
+		ix := newCleanupTestIndexer(t, 5, 4, 0)
 		ix.freeBytes = func(string) (int64, error) { return 0, errors.New("statfs failed") }
 		test.That(t, ix.cleanupDB(ctx), test.ShouldBeNil)
 		test.That(t, remainingFileCount(t, ix), test.ShouldEqual, 4)
 	})
 
 	t.Run("an empty store with a low disk is not an error", func(t *testing.T) {
-		ix := newCleanupTestIndexer(t, 5, 0, fileSize, 0)
+		ix := newCleanupTestIndexer(t, 5, 0, 0)
 		test.That(t, ix.cleanupDB(ctx), test.ShouldBeNil)
 	})
 }
