@@ -486,6 +486,10 @@ func (ix *Indexer) cleanupDB(ctx context.Context) error {
 	}
 
 	if len(filesToMarkDeleted) == 0 {
+		if currentSizeBytes < maxStorageSizeBytes {
+			// Only the disk is low, and this store has nothing to give up.
+			return nil
+		}
 		ix.logger.Warnw("storage over limit but no indexed files to delete",
 			"current_bytes", currentSizeBytes,
 			"max_bytes", maxStorageSizeBytes,

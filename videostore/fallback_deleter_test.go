@@ -27,3 +27,31 @@ func TestFallbackBytesToFree(t *testing.T) {
 		})
 	}
 }
+
+func TestScaledGigabytes(t *testing.T) {
+	const gb = int64(1024 * 1024 * 1024)
+	test.That(t, scaledGigabytes(5, 0.5), test.ShouldEqual, 5*gb/2)
+	test.That(t, scaledGigabytes(1, 0.5), test.ShouldEqual, gb/2)
+	test.That(t, scaledGigabytes(1, 1.1), test.ShouldBeGreaterThan, gb)
+	test.That(t, scaledGigabytes(0, 0.5), test.ShouldEqual, 0)
+}
+
+func TestFallbackReason(t *testing.T) {
+	const gb = int64(1024 * 1024 * 1024)
+	const overSize, diskLow = "over 1.1x its size limit", "under 0.5x min_free_gb"
+
+	sizeOnly := fallbackReason(12*gb, 11*gb, 10*gb, 2*gb)
+	test.That(t, sizeOnly, test.ShouldContainSubstring, overSize)
+	test.That(t, sizeOnly, test.ShouldNotContainSubstring, diskLow)
+
+	diskOnly := fallbackReason(5*gb, 11*gb, 1*gb, 2*gb)
+	test.That(t, diskOnly, test.ShouldContainSubstring, diskLow)
+	test.That(t, diskOnly, test.ShouldNotContainSubstring, overSize)
+
+	both := fallbackReason(12*gb, 11*gb, 1*gb, 2*gb)
+	test.That(t, both, test.ShouldContainSubstring, overSize)
+	test.That(t, both, test.ShouldContainSubstring, diskLow)
+
+	notChecked := fallbackReason(12*gb, 11*gb, -1, 2*gb)
+	test.That(t, notChecked, test.ShouldNotContainSubstring, "free")
+}

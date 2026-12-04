@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -652,6 +653,22 @@ func (vs *videostore) processFrames(
 // This is a worst case scenario prevention mechanism to ensure the disk doesn't fill up and lock up the system
 // if we end up in a state where the indexer isn't doing its job properly.
 func (vs *videostore) fallbackDeleter(ctx context.Context) {
+	// cleanup returns false when the context is done.
+	cleanup := func() bool {
+		if err := vs.cleanupStorage(ctx); err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return false
+			}
+			vs.logger.Error("[fallback deleter] failed to clean up storage: ", err)
+		}
+		return true
+	}
+
+	// Run once at startup: on a disk that is already full the indexer can't write its index,
+	// so it never reaches its own cleanup.
+	if !cleanup() {
+		return
+	}
 	ticker := time.NewTicker(fallbackDeleterIntervalMinutes * time.Minute)
 	defer ticker.Stop()
 	for {
@@ -659,12 +676,8 @@ func (vs *videostore) fallbackDeleter(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := vs.cleanupStorage(ctx); err != nil {
-				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-					return
-				}
-				vs.logger.Error("[fallback deleter] failed to clean up storage: ", err)
-				continue
+			if !cleanup() {
+				return
 			}
 		}
 	}
@@ -677,13 +690,13 @@ func (vs *videostore) cleanupStorage(ctx context.Context) error {
 
 	// Both limits are looser than the indexer's (more storage used, less free disk space) to avoid
 	// clashing with it, so this only runs when the indexer is in a bad state.
-	fallbackStorageLimit := int64(float64(vs.config.Storage.SizeGB)*fallbackDeletionLimitMultiplier) * vsutils.Gigabyte
+	fallbackStorageLimit := scaledGigabytes(vs.config.Storage.SizeGB, fallbackDeletionLimitMultiplier)
 	currStorageSize, err := vsutils.GetDirectorySize(vs.config.Storage.StoragePath)
 	if err != nil {
 		return err
 	}
 	freeBytes := int64(-1)
-	fallbackMinFree := int64(float64(vs.config.Storage.MinFreeGB)*fallbackMinFreeMultiplier) * vsutils.Gigabyte
+	fallbackMinFree := scaledGigabytes(vs.config.Storage.MinFreeGB, fallbackMinFreeMultiplier)
 	if fallbackMinFree > 0 {
 		fsUsage, err := diskusage.Statfs(vs.config.Storage.StoragePath)
 		if err != nil {
@@ -700,15 +713,9 @@ func (vs *videostore) cleanupStorage(ctx context.Context) error {
 	}
 
 	vs.logger.Warnf(
-		"[fallback deleter] storage is over %.1fx its size limit or the disk is under %.1fx min_free_gb "+
-			"(%d bytes used, %d bytes limit, %d bytes free on disk, %d bytes minimum), "+
-			"indexer is likely in an unhealthy state. Deleting %d bytes of the oldest files manually to avoid system lockup",
-		fallbackDeletionLimitMultiplier,
-		fallbackMinFreeMultiplier,
-		currStorageSize,
-		fallbackStorageLimit,
-		freeBytes,
-		fallbackMinFree,
+		"[fallback deleter] %s, indexer is likely in an unhealthy state. "+
+			"Deleting %d bytes of the oldest files manually to avoid system lockup",
+		fallbackReason(currStorageSize, fallbackStorageLimit, freeBytes, fallbackMinFree),
 		bytesToFree,
 	)
 
@@ -743,6 +750,26 @@ func (vs *videostore) cleanupStorage(ctx context.Context) error {
 		freed += fileSize
 	}
 	return nil
+}
+
+// scaledGigabytes returns gb*multiplier in bytes, without rounding to a whole number of gigabytes first.
+func scaledGigabytes(gb int, multiplier float64) int64 {
+	return int64(float64(gb) * multiplier * float64(vsutils.Gigabyte))
+}
+
+// fallbackReason says which limit made the fallback deleter run. A negative freeBytes means free
+// space was not checked.
+func fallbackReason(storageSize, storageLimit, freeBytes, minFree int64) string {
+	var reasons []string
+	if storageSize > storageLimit {
+		reasons = append(reasons, fmt.Sprintf("storage is over %.1fx its size limit (%d bytes used > %d bytes limit)",
+			fallbackDeletionLimitMultiplier, storageSize, storageLimit))
+	}
+	if freeBytes >= 0 && freeBytes < minFree {
+		reasons = append(reasons, fmt.Sprintf("disk free space is under %.1fx min_free_gb (%d bytes free < %d bytes minimum)",
+			fallbackMinFreeMultiplier, freeBytes, minFree))
+	}
+	return strings.Join(reasons, " and ")
 }
 
 // fallbackBytesToFree returns how many bytes the fallback deleter should free: the amount the

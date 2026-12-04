@@ -86,9 +86,13 @@ func TestCleanupDBMinFreeSpace(t *testing.T) {
 		test.That(t, remainingFileCount(t, ix), test.ShouldEqual, 4)
 	})
 
-	t.Run("an empty store with a low disk is not an error", func(t *testing.T) {
+	t.Run("an empty store with a low disk is not an error and does not warn about the size limit", func(t *testing.T) {
 		ix := newCleanupTestIndexer(t, 5, 0, 0)
+		logger, logs := logging.NewObservedTestLogger(t)
+		ix.logger = logger
 		test.That(t, ix.cleanupDB(ctx), test.ShouldBeNil)
+		test.That(t, ix.cleanupDB(ctx), test.ShouldBeNil)
+		test.That(t, logs.FilterMessageSnippet("no indexed files").Len(), test.ShouldEqual, 0)
 	})
 }
 
