@@ -77,7 +77,9 @@ func (c *Config) Validate() error {
 
 // StorageConfig is the config for storage.
 type StorageConfig struct {
-	SizeGB               int
+	SizeGB int
+	// MinFreeGB is how much free space to keep on the disk that holds StoragePath. 0 turns it off.
+	MinFreeGB            int
 	OutputFileNamePrefix string
 	UploadPath           string
 	StoragePath          string
@@ -92,6 +94,10 @@ func (c StorageConfig) Validate() error {
 
 	if c.SizeGB <= 0 {
 		return errors.New("size_gb can't be less than or equal to 0")
+	}
+
+	if c.MinFreeGB < 0 {
+		return errors.New("min_free_gb can't be less than 0")
 	}
 
 	if c.UploadPath == "" {

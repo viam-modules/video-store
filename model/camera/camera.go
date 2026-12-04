@@ -29,6 +29,7 @@ const (
 	defaultFramerate      = 20 // frames per second
 	defaultSegmentSeconds = 30 // seconds
 	defaultStorageSize    = 10 // GB
+	defaultMinFreeGB      = 5  // GB
 	defaultVideoBitrate   = 1000000
 	defaultVideoPreset    = "medium"
 	defaultVideoFormat    = "mp4"
