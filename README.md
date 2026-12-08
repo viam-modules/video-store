@@ -66,6 +66,7 @@ Additionally, make sure to add your configured data manager service to the `depe
 | `sync`          |                   | string  | yes  | Name of the dependency datamanager service.                                                       |
 | `storage`       |                   | object  | yes  |                                                                                                   |
 |                 | `size_gb`         | integer | yes  | Total amount of allocated storage in gigabytes. If you reduce the amound of allocated storage while the storage exceeds the allocated amount, the oldest clips get deleted until the storage size is below the configured max. |
+|                 | `min_free_gb`     | integer | no  | Free space in gigabytes to keep on the disk that holds the video storage. When the disk has less free space than this, the oldest clips get deleted even if the storage is under `size_gb`. This stops video stores that share a disk from filling it. Default value is 5 if not set. Set to 0 to turn this off. |
 |                 | `storage_path`    | string  | no  | Custom path to use for video storage.                                                             |
 |                 | `upload_path`     | string  | no  | Custom path to use for uploading files. If not under `~/.viam/capture`, you will need to add to `additional_sync_paths` in datamanager service configuration. |
 | `video`         |                   | object  | no  |                                                                                                   |

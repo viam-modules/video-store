@@ -69,7 +69,7 @@ func setupTestFilesOnDisk(t *testing.T, storagePath string, testFiles []testFile
 // startTestIndexer creates, starts, and provides a cleanup function for an Indexer.
 func startTestIndexer(t *testing.T, storagePath string, storageMaxGB int) (*indexer.Indexer, func()) {
 	t.Helper()
-	idx := indexer.NewIndexer(storagePath, storageMaxGB, 30, logging.NewTestLogger(t))
+	idx := indexer.NewIndexer(storagePath, storageMaxGB, 0, 30, logging.NewTestLogger(t))
 	err := idx.Start(context.Background())
 	test.That(t, err, test.ShouldBeNil)
 
@@ -465,7 +465,7 @@ func TestDeletions(t *testing.T) {
 func TestUnreadableFileCleanup(t *testing.T) {
 	storagePath := t.TempDir()
 	segmentDur := 1
-	idx := indexer.NewIndexer(storagePath, 1, segmentDur, logging.NewTestLogger(t))
+	idx := indexer.NewIndexer(storagePath, 1, 0, segmentDur, logging.NewTestLogger(t))
 	err := idx.Start(context.Background())
 	test.That(t, err, test.ShouldBeNil)
 	defer idx.Close()

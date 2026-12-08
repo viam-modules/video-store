@@ -12,7 +12,10 @@ import (
 
 // Storage is the config for storage.
 type Storage struct {
-	SizeGB      int    `json:"size_gb"`
+	SizeGB int `json:"size_gb"`
+	// MinFreeGB is how much free space to keep on the disk that holds the storage path.
+	// Unset uses defaultMinFreeGB, and 0 turns it off.
+	MinFreeGB   *int   `json:"min_free_gb,omitempty"`
 	UploadPath  string `json:"upload_path,omitempty"`
 	StoragePath string `json:"storage_path,omitempty"`
 }
@@ -43,6 +46,9 @@ func (cfg *Config) Validate(path string) ([]string, []string, error) {
 	}
 	if cfg.Storage.SizeGB == 0 {
 		return nil, nil, utils.NewConfigValidationFieldRequiredError(path, "size_gb")
+	}
+	if cfg.Storage.MinFreeGB != nil && *cfg.Storage.MinFreeGB < 0 {
+		return nil, nil, fmt.Errorf("invalid min_free_gb %d, must be 0 or greater", *cfg.Storage.MinFreeGB)
 	}
 	if cfg.Sync == "" {
 		return nil, nil, utils.NewConfigValidationFieldRequiredError(path, "sync")
@@ -85,8 +91,13 @@ func applyStorageDefaults(c Storage, name string) videostore.StorageConfig {
 		home := rutils.PlatformHomeDir()
 		c.StoragePath = filepath.Join(home, defaultStoragePath, name)
 	}
+	minFreeGB := defaultMinFreeGB
+	if c.MinFreeGB != nil {
+		minFreeGB = *c.MinFreeGB
+	}
 	return videostore.StorageConfig{
 		SizeGB:               c.SizeGB,
+		MinFreeGB:            minFreeGB,
 		OutputFileNamePrefix: name,
 		UploadPath:           c.UploadPath,
 		StoragePath:          c.StoragePath,

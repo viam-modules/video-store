@@ -14,6 +14,7 @@ import "C"
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -170,6 +171,14 @@ func ReadVideoFile(path string) ([]byte, error) {
 		return nil, err
 	}
 	return data, nil
+}
+
+// BytesToInt64 converts a byte count to int64, capping it at the largest int64.
+func BytesToInt64(bytes uint64) int64 {
+	if bytes > math.MaxInt64 {
+		return math.MaxInt64
+	}
+	return int64(bytes)
 }
 
 // GetDirectorySize returns the size of a directory in bytes.
