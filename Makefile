@@ -110,7 +110,7 @@ all: $(FFMPEG_BUILD) $(BIN_VIDEO_STORE) $(BIN_CONCAT)
 
 $(BIN_VIDEO_STORE): videostore/*.go cmd/module/*.go videostore/*.c videostore/utils/*.c videostore/*.h videostore/utils/*.h $(FFMPEG_BUILD)
 	go mod tidy
-	GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) CGO_LDFLAGS="$(CGO_LDFLAGS)" CGO_CFLAGS="$(CGO_CFLAGS)" go build -o $(BIN_VIDEO_STORE) cmd/module/cmd.go
+	GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) CGO_LDFLAGS="$(CGO_LDFLAGS)" CGO_CFLAGS="$(CGO_CFLAGS)" go build -ldflags="-s -w" -o $(BIN_VIDEO_STORE) cmd/module/cmd.go
 
 $(BIN_CONCAT): videostore/*.go cmd/concat/*.go videostore/*.c videostore/*.h $(FFMPEG_BUILD)
 	go mod tidy
