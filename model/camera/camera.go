@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"time"
 
 	"github.com/viam-modules/video-store/videostore"
 	"go.viam.com/rdk/components/camera"
@@ -179,8 +180,17 @@ func (c *component) Close(_ context.Context) error {
 	return nil
 }
 
-func (c *component) Status(_ context.Context) (map[string]interface{}, error) {
-	return map[string]interface{}{}, nil
+func (c *component) Status(ctx context.Context) (map[string]interface{}, error) {
+	state, err := c.videostore.GetStorageState(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var source *videostore.SourceState
+	if provider, ok := c.videostore.(videostore.SourceStateProvider); ok {
+		sourceState := provider.SourceState()
+		source = &sourceState
+	}
+	return StatusResponse(state, source, time.Now()), nil
 }
 
 func (c *component) Images(

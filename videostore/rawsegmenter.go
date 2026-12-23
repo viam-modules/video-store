@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
+	"time"
 	"unsafe"
 
 	vsutils "github.com/viam-modules/video-store/videostore/utils"
@@ -24,6 +26,8 @@ type RawSegmenter struct {
 	segmentSeconds int
 	cRawSegMu      sync.Mutex
 	cRawSeg        *C.raw_seg
+	// unix nanoseconds of the last packet written, 0 before the first
+	lastPacketUnixNano atomic.Int64
 }
 
 //  -----------------
@@ -140,6 +144,7 @@ func (rs *RawSegmenter) WritePacket(payload []byte, pts, dts int64, isIDR bool) 
 		rs.logger.Errorf("%s: %d", err.Error(), ret)
 		return err
 	}
+	rs.lastPacketUnixNano.Store(time.Now().UnixNano())
 	return nil
 }
 
