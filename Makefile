@@ -200,7 +200,7 @@ ifeq ($(SOURCE_OS),darwin)
 endif
 endif
 ifeq ($(shell which artifact > /dev/null 2>&1; echo $$?), 1)
-	go install go.viam.com/utils/artifact/cmd/artifact@latest
+	go install go.viam.com/utils/artifact/cmd/artifact
 endif
 	artifact pull
 	cp $(BIN_VIDEO_STORE) bin/video-store$(BIN_SUFFIX)

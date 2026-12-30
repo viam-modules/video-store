@@ -11,6 +11,7 @@ import (
 	_ "github.com/edaniels/golinters/cmd/combined"
 	_ "github.com/fullstorydev/grpcurl/cmd/grpcurl"
 	_ "github.com/rhysd/actionlint"
+	_ "go.viam.com/utils/artifact/cmd/artifact"
 	_ "golang.org/x/mobile/cmd/gomobile"
 	_ "golang.org/x/tools/cmd/stringer"
 	_ "gotest.tools/gotestsum"
