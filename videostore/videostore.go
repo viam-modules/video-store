@@ -72,6 +72,61 @@ type videostore struct {
 
 	renameWorker *utils.StoppableWorkers
 	indexer      *indexer.Indexer
+
+	// Frame polling only: unix nanoseconds of the last frame read from the camera (0 before the
+	// first), and the error from the most recent read if it failed.
+	lastFrameUnixNano atomic.Int64
+	lastFrameErr      atomic.Pointer[string]
+}
+
+// SourceState describes the live source a VideoStore records from.
+type SourceState struct {
+	Type SourceType
+	// CameraName is the camera frames are polled from. Empty for RTP stores, which are handed
+	// packets and do not know where they come from.
+	CameraName string
+	// LastFrameTime is when the last frame or RTP packet arrived. Zero if none has.
+	LastFrameTime time.Time
+	// LastError is the error from the most recent attempt to read a frame, if it failed.
+	// Always empty for RTP stores.
+	LastError string
+}
+
+// SourceStateProvider is implemented by the video stores this package creates. It is separate
+// from VideoStore so that existing implementations of that interface keep compiling.
+type SourceStateProvider interface {
+	SourceState() SourceState
+}
+
+func (vs *videostore) SourceState() SourceState {
+	state := SourceState{Type: vs.typ}
+	var lastFrameUnixNano int64
+	switch vs.typ {
+	case SourceTypeFrame:
+		if vs.config.FramePoller.Camera != nil {
+			state.CameraName = vs.config.FramePoller.Camera.Name().Name
+		}
+		lastFrameUnixNano = vs.lastFrameUnixNano.Load()
+		if lastErr := vs.lastFrameErr.Load(); lastErr != nil {
+			state.LastError = *lastErr
+		}
+	case SourceTypeRTP:
+		if vs.rawSegmenter != nil {
+			lastFrameUnixNano = vs.rawSegmenter.lastPacketUnixNano.Load()
+		}
+	case SourceTypeUnknown, SourceTypeReadOnly:
+	}
+	if lastFrameUnixNano != 0 {
+		state.LastFrameTime = time.Unix(0, lastFrameUnixNano)
+	}
+	return state
+}
+
+// frameReadFailed logs a failed frame read with log and records it for SourceState.
+func (vs *videostore) frameReadFailed(log func(args ...interface{}), msg string) {
+	log(msg)
+	vs.lastFrameErr.Store(&msg)
+	vs.clearLatestFrame()
 }
 
 // VideoStore stores video and provides APIs to request the stored video.
@@ -581,46 +636,36 @@ func (vs *videostore) fetchFrames(ctx context.Context, framePoller FramePollerCo
 			}
 			namedImages, _, err := framePoller.Camera.Images(ctx, filter, nil)
 			if err != nil {
-				vs.logger.Warnf(
-					"failed to get images from camera %s: %v",
-					framePoller.Camera.Name(),
-					err,
-				)
-				vs.clearLatestFrame()
+				vs.frameReadFailed(vs.logger.Warn, fmt.Sprintf("failed to get images from camera %s: %v", framePoller.Camera.Name(), err))
 				time.Sleep(retryIntervalSeconds * time.Second)
 				continue
 			}
 
 			if len(namedImages) == 0 {
-				vs.logger.Errorf(
-					"no images received from camera %s",
-					framePoller.Camera.Name(),
-				)
-				vs.clearLatestFrame()
+				vs.frameReadFailed(vs.logger.Error, fmt.Sprintf("no images received from camera %s", framePoller.Camera.Name()))
 				time.Sleep(retryIntervalSeconds * time.Second)
 				continue
 			}
 
 			namedImage, err := pickImage(namedImages, framePoller.SourceName)
 			if err != nil {
-				vs.logger.Errorf("camera %s: %v", framePoller.Camera.Name(), err)
-				vs.clearLatestFrame()
+				vs.frameReadFailed(vs.logger.Error, fmt.Sprintf("camera %s: %v", framePoller.Camera.Name(), err))
 				time.Sleep(retryIntervalSeconds * time.Second)
 				continue
 			}
 			data, err := namedImage.Bytes(ctx)
 			if err != nil {
-				vs.logger.Warnf("failed to get bytes from image: %v", err)
-				vs.clearLatestFrame()
+				vs.frameReadFailed(vs.logger.Warn, fmt.Sprintf("failed to get bytes from image: %v", err))
 				time.Sleep(retryIntervalSeconds * time.Second)
 				continue
 			}
 			if actualMimeType, _ := rutils.CheckLazyMIMEType(namedImage.MimeType()); actualMimeType != rutils.MimeTypeJPEG {
-				vs.logger.Warnf("expected image mime type %s got %s: ", rutils.MimeTypeJPEG, actualMimeType)
-				vs.clearLatestFrame()
+				vs.frameReadFailed(vs.logger.Warn, fmt.Sprintf("expected image mime type %s got %s", rutils.MimeTypeJPEG, actualMimeType))
 				continue
 			}
 			vs.latestFrame.Store(data)
+			vs.lastFrameUnixNano.Store(time.Now().UnixNano())
+			vs.lastFrameErr.Store(nil)
 		}
 	}
 }

@@ -116,15 +116,87 @@ func checkDeps(deps resource.Dependencies, config *Config, logger logging.Logger
 	return nil
 }
 
-// GetStorageStateDoCommandResponse converts a StorageState struct to a
-// do command response.
-func GetStorageStateDoCommandResponse(state *videostore.StorageState) map[string]interface{} {
-	diskUsage := map[string]interface{}{
+// recordingStaleAfter is how long after the newest stored video ends a store still counts as
+// recording. The segment being written is not in the index until it closes, so the newest stored
+// video is normally up to one segment old.
+const recordingStaleAfter = 3 * defaultSegmentSeconds * time.Second
+
+func diskUsageResponse(state *videostore.StorageState) map[string]interface{} {
+	return map[string]interface{}{
 		"storage_used_gb":             float64(state.VideoRanges.StorageUsedBytes) / float64(vsutils.Gigabyte),
 		"storage_limit_gb":            float64(state.StorageLimitGB),
 		"device_storage_remaining_gb": state.DeviceStorageRemainingGB,
 		"storage_path":                state.StoragePath,
 	}
+}
+
+// cameraStaleAfter is how long after its last frame or packet a source camera still counts as active.
+const cameraStaleAfter = 5 * time.Second
+
+// cameraStatus describes the source camera: whether frames are arriving, how long ago the last
+// one did, and the error from the most recent read if it failed. It returns nil for a store that
+// does not record from a camera.
+func cameraStatus(source *videostore.SourceState, now time.Time) map[string]interface{} {
+	if source == nil {
+		return nil
+	}
+	camera := map[string]interface{}{"active": false}
+	switch source.Type {
+	case videostore.SourceTypeFrame:
+		camera["source"] = "frame"
+	case videostore.SourceTypeRTP:
+		camera["source"] = "rtp"
+	case videostore.SourceTypeUnknown, videostore.SourceTypeReadOnly:
+		return nil
+	}
+	if source.CameraName != "" {
+		camera["name"] = source.CameraName
+	}
+	if !source.LastFrameTime.IsZero() {
+		sinceLastFrame := now.Sub(source.LastFrameTime)
+		camera["active"] = sinceLastFrame < cameraStaleAfter
+		camera["seconds_since_last_frame"] = sinceLastFrame.Seconds()
+	}
+	if source.LastError != "" {
+		camera["last_error"] = source.LastError
+	}
+	return camera
+}
+
+// StatusResponse builds a Status response: whether the store is recording, when its newest stored
+// video ends, its disk usage, and the state of its source camera. source may be nil. A store with
+// no stored video leaves out last_video_end and seconds_since_last_video, and one that does not
+// record from a camera leaves out camera.
+func StatusResponse(state *videostore.StorageState, source *videostore.SourceState, now time.Time) map[string]interface{} {
+	status := map[string]interface{}{
+		"recording":  false,
+		"disk_usage": diskUsageResponse(state),
+	}
+	if camera := cameraStatus(source, now); camera != nil {
+		status["camera"] = camera
+	}
+
+	var lastVideoEnd time.Time
+	for _, timeRange := range state.VideoRanges.Ranges {
+		if timeRange.End.After(lastVideoEnd) {
+			lastVideoEnd = timeRange.End
+		}
+	}
+	if lastVideoEnd.IsZero() {
+		return status
+	}
+
+	sinceLastVideo := now.Sub(lastVideoEnd)
+	status["recording"] = sinceLastVideo < recordingStaleAfter
+	status["last_video_end"] = vsutils.FormatUTC(lastVideoEnd)
+	status["seconds_since_last_video"] = sinceLastVideo.Seconds()
+	return status
+}
+
+// GetStorageStateDoCommandResponse converts a StorageState struct to a
+// do command response.
+func GetStorageStateDoCommandResponse(state *videostore.StorageState) map[string]interface{} {
+	diskUsage := diskUsageResponse(state)
 
 	videoList := make([]map[string]interface{}, 0, len(state.VideoRanges.Ranges))
 	for _, timeRange := range state.VideoRanges.Ranges {
